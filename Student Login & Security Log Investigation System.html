@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Student Login &amp; Security Log Investigation System</title>
+<style>
+:root{--paper:#f5f6f8;--ink:#1b2330;--mute:#5d6878;--line:#d9dde4;--card:#fff;--accent:#0f6b63;--hi:#b42318;--med:#a15c07;--lo:#44546a;color-scheme:light dark;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media(prefers-color-scheme:dark){:root:not([data-theme="light"]){--paper:#12161d;--ink:#e6e9ee;--mute:#9aa4b3;--line:#2a323f;--card:#1a2029;--accent:#4fc3b6;--hi:#ff8a7a;--med:#f0b35a;--lo:#9db0c9}}
+:root[data-theme="dark"]{--paper:#12161d;--ink:#e6e9ee;--mute:#9aa4b3;--line:#2a323f;--card:#1a2029;--accent:#4fc3b6;--hi:#ff8a7a;--med:#f0b35a;--lo:#9db0c9}
+*{box-sizing:border-box}html{scroll-padding-top:env(safe-area-inset-top,0px)}
+body{margin:0;background:var(--paper);color:var(--ink);font:15px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}
+header{display:flex;gap:14px;align-items:center;flex-wrap:wrap;padding:12px 20px;border-bottom:1px solid var(--line);background:var(--card)}
+header b{margin-right:auto;font-size:16px}header label{display:flex;gap:6px;align-items:center;color:var(--mute);font-size:13px;margin:0}
+header input{width:130px;padding:5px 8px}
+main{max-width:1050px;margin:0 auto;padding:20px}h1{font-size:23px;margin:0 0 14px}h2{font-size:17px;margin:26px 0 10px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:20px}.narrow{max-width:410px;margin:28px auto}
+label{display:block;margin:12px 0 4px;font-weight:600}
+input{width:100%;padding:9px 10px;border:1px solid var(--line);border-radius:6px;background:var(--paper);color:var(--ink);font:inherit}
+input:focus,button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+button{padding:8px 15px;border:0;border-radius:6px;background:var(--accent);color:var(--paper);font:inherit;font-weight:600;cursor:pointer}
+button.ghost{background:none;color:var(--accent);padding:6px 8px}button.sec{background:var(--card);color:var(--ink);border:1px solid var(--line)}
+.seg{display:flex;gap:6px;margin-bottom:6px}.seg button{flex:1;background:var(--paper);color:var(--mute);border:1px solid var(--line)}.seg button.on{background:var(--accent);color:var(--paper);border-color:var(--accent)}
+.msg{padding:10px 12px;border-radius:6px;margin-bottom:12px;border:1px solid var(--line)}.err{border-color:var(--hi);color:var(--hi)}.ok{border-color:var(--accent);color:var(--accent)}
+.hint{margin-top:14px;padding:10px 12px;border-radius:6px;background:var(--paper);color:var(--mute);font-size:13px}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px}.stats div{padding:14px 16px}.stats strong{display:block;font-size:26px}.stats span{color:var(--mute)}
+.scroll{overflow-x:auto}table{width:100%;border-collapse:collapse;background:var(--card);border:1px solid var(--line)}
+th,td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--line);white-space:nowrap}th{color:var(--mute);font-weight:600}
+.high{color:var(--hi);font-weight:700}.medium{color:var(--med);font-weight:700}.low{color:var(--lo);font-weight:700}
+.row{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px}.row input{width:auto;flex:1;min-width:120px}.muted{color:var(--mute)}
+footer{max-width:1050px;margin:0 auto;padding:0 20px 28px;color:var(--mute);font-size:13px}
+</style></head><body>
+<header><b>Campus Login &middot; Security Console</b>
+<label>Simulated source IP <input id="ip" aria-label="Simulated source IP address" value="192.168.1.20"></label>
+<span id="who"></span></header>
+<main id="app"></main>
+<footer>Browser-only demo of the Flask project in the GitHub repository. Accounts and logs stay in this browser (passwords are hashed with PBKDF2-SHA256 and a per-user salt). The source IP is simulated because a web page cannot see its own address.</footer>
+<script>
+const LOCK_N=5, LOCK_MIN=15, MIN=60000;
+let DB={users:[],logs:[]}, cur=null, view="login", filt={}, note=null;
+const $=s=>document.querySelector(s);
+const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const fmt=t=>new Date(t).toISOString().slice(0,19).replace("T"," ")+"Z";
+const ip=()=>($("#ip").value.trim()||"0.0.0.0");
+function load(){try{const s=localStorage.getItem("student-security-demo");if(s)DB=JSON.parse(s)}catch(e){}}
+function save(){try{localStorage.setItem("student-security-demo",JSON.stringify(DB))}catch(e){}}
+const hex=b=>[...new Uint8Array(b)].map(x=>x.toString(16).padStart(2,"0")).join("");
+async function hashPw(pw,salt){const k=await crypto.subtle.importKey("raw",new TextEncoder().encode(pw),"PBKDF2",false,["deriveBits"]);
+  return hex(await crypto.subtle.deriveBits({name:"PBKDF2",salt:new TextEncoder().encode(salt),iterations:100000,hash:"SHA-256"},k,256))}
+function log(event,username,detail,addr){DB.logs.push({ts:Date.now(),username,event,ip:addr||ip(),detail:detail||""});save()}
+function problems(pw){const p=[];if(pw.length<10)p.push("at least 10 characters");if(!/[a-z]/.test(pw))p.push("a lowercase letter");
+  if(!/[A-Z]/.test(pw))p.push("an uppercase letter");if(!/\d/.test(pw))p.push("a digit");return p}
+async function addUser(sid,name,email,pw,role){const salt=hex(crypto.getRandomValues(new Uint8Array(16)));
+  DB.users.push({sid,name,email,salt,hash:await hashPw(pw,salt),role:role||"student",fails:0,lockedUntil:0});save()}
+async function register(sid,name,email,pw){sid=sid.trim().toLowerCase();email=email.trim().toLowerCase();const e=[];
+  if(!/^[a-z0-9]{4,20}$/.test(sid))e.push("Student ID must be 4-20 letters or digits.");
+  if(name.trim().length<2)e.push("Enter your full name.");
+  if(!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email))e.push("Enter a valid email address.");
+  const m=problems(pw);if(m.length)e.push("Password needs "+m.join(", ")+".");
+  if(!e.length&&DB.users.some(u=>u.sid===sid||u.email===email))e.push("That student ID or email is already registered.");
+  if(e.length)return e;await addUser(sid,name.trim(),email,pw);log("REGISTER",sid);return[]}
+async function attempt(sid,pw,addr){sid=sid.trim().toLowerCase();const u=DB.users.find(x=>x.sid===sid);
+  if(u&&u.lockedUntil>Date.now()){await hashPw(pw,"dummy");log("LOGIN_BLOCKED",sid,"account locked",addr);return null}
+  const ok=u&&(await hashPw(pw,u.salt))===u.hash;
+  if(ok){u.fails=0;u.lockedUntil=0;log("LOGIN_SUCCESS",sid,"",addr);return u}
+  if(!u)await hashPw(pw,"dummy");
+  log("LOGIN_FAILED",sid,u?"bad password":"unknown user",addr);
+  if(u){u.fails++;if(u.fails>=LOCK_N){u.lockedUntil=Date.now()+LOCK_MIN*MIN;log("ACCOUNT_LOCKED",sid,u.fails+" consecutive failures",addr)}}
+  save();return null}
+function investigate(){const t=Date.now(),L=DB.logs,A=[];
+  const add=(sev,kind,subject,detail,ts)=>A.push({sev,kind,subject,detail,ts});
+  const f15=L.filter(l=>l.event==="LOGIN_FAILED"&&l.ts>t-15*MIN);
+  const grp=(arr,k)=>arr.reduce((m,l)=>((m[l[k]]=m[l[k]]||[]).push(l),m),{});
+  for(const[u,a]of Object.entries(grp(f15,"username")))if(a.length>=LOCK_N)add("high","Brute force on one account",u,a.length+" failed logins in 15 min",Math.max(...a.map(x=>x.ts)));
+  const byIp=grp(f15,"ip");
+  for(const[i,a]of Object.entries(byIp)){const last=Math.max(...a.map(x=>x.ts));
+    if(a.length>=10)add("high","Noisy IP address",i,a.length+" failed logins in 15 min",last);
+    const n=new Set(a.map(x=>x.username)).size;if(n>=3)add("high","Password spraying",i,"one IP failed against "+n+" different accounts",last)}
+  for(const s of L.filter(l=>l.event==="LOGIN_SUCCESS"&&l.ts>t-864e5)){
+    const fails=L.filter(f=>f.event==="LOGIN_FAILED"&&f.username===s.username&&f.ts<s.ts&&f.ts>=s.ts-30*MIN).length;
+    if(fails>=3)add("high","Success after repeated failures",s.username,"login from "+s.ip+" after "+fails+" failures - possible compromise",s.ts);
+    const prior=L.filter(p=>p.event==="LOGIN_SUCCESS"&&p.username===s.username&&p.ts<s.ts);
+    if(prior.length&&!prior.some(p=>p.ip===s.ip))add("medium","Login from a new IP",s.username,"first successful login from "+s.ip,s.ts);
+    if(new Date(s.ts).getUTCHours()<5)add("low","Off-hours login (00:00-04:59 UTC)",s.username,"from "+s.ip,s.ts)}
+  const o={high:0,medium:1,low:2};return A.sort((a,b)=>o[a.sev]-o[b.sev]||b.ts-a.ts)}
+async function simulate(){
+  for(const s of["alice01","bob002","carol3"])if(!DB.users.some(u=>u.sid===s))await addUser(s,s[0].toUpperCase()+s.slice(1),s+"@uni.edu","GoodPassw0rd!");
+  await attempt("bob002","GoodPassw0rd!","10.0.0.5");await attempt("bob002","GoodPassw0rd!","10.0.0.8");
+  for(let i=0;i<6;i++)await attempt("alice01","guess"+i,"203.0.113.9");
+  for(const s of["bob002","carol3","alice01"])await attempt(s,"Spring2026!","198.51.100.7");
+  note=["ok","Simulated a brute-force attack, password spraying and a new-IP login. Review the alerts below."]}
+const tbl=(h,rows)=>`<div class="scroll"><table><tr>${h.map(x=>`<th>${x}</th>`).join("")}</tr>${rows||`<tr><td colspan="${h.length}" class="muted">Nothing to show yet.</td></tr>`}</table></div>`;
+function authView(){const reg=view==="register";
+  return `<form class="card narrow" id="${reg?"reg":"login"}"><div class="seg"><button type="button" data-v="login" class="${reg?"":"on"}">Log in</button><button type="button" data-v="register" class="${reg?"on":""}">Register</button></div>
+  ${reg?`<label for="n">Full name</label><input id="n" required maxlength="80" autocomplete="name">`:""}
+  <label for="s">Student ID</label><input id="s" required maxlength="20" autocomplete="username">
+  ${reg?`<label for="e">Email</label><input id="e" type="email" required autocomplete="email">`:""}
+  <label for="p">Password</label><input id="p" type="password" required autocomplete="${reg?"new-password":"current-password"}">
+  ${reg?`<p class="muted">10+ characters with upper case, lower case and a digit.</p>`:""}<p><button>${reg?"Create account":"Log in"}</button></p>
+  <div class="hint">Try the admin console: ID <b>admin</b>, password <b>Admin@12345</b>. Five wrong passwords lock an account for 15 minutes.</div></form>`}
+function studentView(){const rows=DB.logs.filter(l=>l.username===cur.sid&&/LOGIN|LOCKED/.test(l.event)).slice(-15).reverse()
+  .map(l=>`<tr><td>${fmt(l.ts)}</td><td>${esc(l.event)}</td><td>${esc(l.ip)}</td><td>${esc(l.detail)}</td></tr>`).join("");
+  return `<h1>Welcome, ${esc(cur.name)}</h1><p class="muted">Recent sign-in activity on your account. If you see an attempt you don’t recognise, change your password and tell the admin.</p>${tbl(["Time (UTC)","Event","IP address","Detail"],rows)}`}
+function adminView(){const t=Date.now(),d=DB.logs.filter(l=>l.ts>t-864e5),al=investigate(),locked=DB.users.filter(u=>u.lockedUntil>t);
+  let logs=DB.logs.slice().reverse();
+  if(filt.user)logs=logs.filter(l=>l.username===filt.user);if(filt.ip)logs=logs.filter(l=>l.ip===filt.ip);if(filt.event)logs=logs.filter(l=>l.event===filt.event);
+  const st=[[DB.users.filter(u=>u.role==="student").length,"Students"],[d.filter(l=>l.event==="LOGIN_SUCCESS").length,"Successful logins, 24h"],[d.filter(l=>l.event==="LOGIN_FAILED").length,"Failed logins, 24h"],[locked.length,"Locked accounts"]];
+  return `<h1>Security dashboard</h1><div class="row"><button data-act="sim">Simulate attacks</button><button class="sec" data-act="reset">Reset demo data</button></div>
+  <div class="stats">${st.map(s=>`<div class="card"><strong>${s[0]}</strong><span>${s[1]}</span></div>`).join("")}</div>
+  <h2>Investigation alerts</h2>${al.length?tbl(["Severity","Finding","Subject","Detail","Last seen (UTC)"],al.map(a=>`<tr><td class="${a.sev}">${a.sev}</td><td>${esc(a.kind)}</td><td>${esc(a.subject)}</td><td>${esc(a.detail)}</td><td>${fmt(a.ts)}</td></tr>`).join("")):`<p class="muted">No suspicious activity detected in the last 24 hours. Use “Simulate attacks” to see detections.</p>`}
+  ${locked.length?`<h2>Locked accounts</h2>${tbl(["Student","Locked until (UTC)",""],locked.map(u=>`<tr><td>${esc(u.sid)} (${esc(u.name)})</td><td>${fmt(u.lockedUntil)}</td><td><button class="ghost" data-unlock="${esc(u.sid)}">Unlock</button></td></tr>`).join(""))}`:""}
+  <h2>Audit log</h2><form class="row" id="flt"><input id="fu" placeholder="Student ID" aria-label="Student ID" value="${esc(filt.user||"")}"><input id="fi" placeholder="IP address" aria-label="IP address" value="${esc(filt.ip||"")}"><input id="fe" placeholder="Event, e.g. LOGIN_FAILED" aria-label="Event" value="${esc(filt.event||"")}"><button>Filter</button></form>
+  ${tbl(["Time (UTC)","Event","Student ID","IP","Detail"],logs.slice(0,100).map(l=>`<tr><td>${fmt(l.ts)}</td><td>${esc(l.event)}</td><td>${esc(l.username)}</td><td>${esc(l.ip)}</td><td>${esc(l.detail)}</td></tr>`).join(""))}`}
+function render(){$("#who").innerHTML=cur?`${esc(cur.name)} <button class="ghost" data-act="logout">Log out</button>`:"";
+  const n=note?`<div class="msg ${note[0]}" role="alert">${esc(note[1])}</div>`:"";note=null;
+  $("#app").innerHTML=n+(!cur?authView():cur.role==="admin"?adminView():studentView())}
+document.addEventListener("click",async e=>{const b=e.target.closest("button");if(!b)return;
+  if(b.dataset.v){view=b.dataset.v;render()}
+  else if(b.dataset.unlock){const u=DB.users.find(x=>x.sid===b.dataset.unlock);u.fails=0;u.lockedUntil=0;log("ADMIN_UNLOCK",u.sid,"by "+cur.sid);note=["ok","Unlocked "+u.sid+"."];render()}
+  else if(b.dataset.act==="logout"){log("LOGOUT",cur.sid);cur=null;view="login";render()}
+  else if(b.dataset.act==="sim"){b.disabled=true;b.textContent="Simulating...";await simulate();render()}
+  else if(b.dataset.act==="reset"&&confirmReset()){DB={users:[],logs:[]};await seed();cur=null;view="login";note=["ok","Demo data reset."];render()}});
+let armed=false;function confirmReset(){if(armed){armed=false;return true}armed=true;
+  const b=document.querySelector('[data-act="reset"]');b.textContent="Click again to confirm";setTimeout(()=>{armed=false;if(b.isConnected)b.textContent="Reset demo data"},3000);return false}
+document.addEventListener("submit",async e=>{e.preventDefault();const f=e.target.id,v=i=>($(i)?$(i).value:"");
+  if(f==="reg"){const er=await register(v("#s"),v("#n"),v("#e"),v("#p"));
+    if(er.length)note=["err",er.join(" ")];else{note=["ok","Account created. You can log in now."];view="login"}render()}
+  else if(f==="login"){const u=await attempt(v("#s"),v("#p"),ip());
+    if(u){cur=u}else note=["err","Invalid credentials, or the account is temporarily locked."];render()}
+  else if(f==="flt"){filt={user:v("#fu").trim().toLowerCase(),ip:v("#fi").trim(),event:v("#fe").trim().toUpperCase()};render()}});
+async function seed(){if(!DB.users.some(u=>u.sid==="admin"))await addUser("admin","Administrator","admin@campus.edu","Admin@12345","admin")}
+load();seed().then(render);
+</script></body></html>
